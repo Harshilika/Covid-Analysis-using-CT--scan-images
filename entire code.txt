@@ -1,0 +1,205 @@
+import matplotlib.pyplot as plt
+import numpy as np
+import os
+import cv2
+#2 class problem
+categories=["COVID","NonCOVID"]
+target_folder=["CT_COVID","CT_NonCOVID"]
+#define image size 
+isize=256
+def get_img(path):
+    img=cv2.imread(path,cv2.IMREAD_GRAYSCALE)
+    n_array=cv2.resize(img,(isize,isize))
+    return n_array
+#get the CT Scan images of COVID and Non-COVID patients
+
+def create_data():
+    dataset=[]
+    for i in categories:
+        file_path=r"Data-split/"+i+"/"+target_folder[categories.index(i)]+".txt"
+        f = open(file_path, "r")
+        for images_name in f.readlines():
+            images_path=(r"Images-processed/"+target_folder[categories.index(i)]+"/"+images_name).strip()
+            class_num=categories.index(i)
+            try:
+                n_array=get_img(images_path)
+                dataset.append([n_array, class_num])
+            except Exception as e:
+                pass
+    f.close()
+    return dataset   
+path=r"Images-processed/CT_COVID/2020.02.10.20021584-p6-52%0.png"
+img=cv2.imread(path,cv2.IMREAD_GRAYSCALE)
+n_array=cv2.resize(img,(isize,isize))
+plt.imshow(n_array,cmap="gray")
+plt.show          
+train_dataset=[]
+train_dataset=create_data()
+#no. of dataset of each category
+
+count0=0
+count1=0
+for j in train_dataset:
+    if j[1]==0:
+        count0=count0+1
+    else:
+        count1=count1+1
+print(count0)
+print(count1)
+print(len(train_dataset))
+import random
+random.shuffle(train_dataset)
+train_x=[]
+train_y=[]
+for l,m in train_dataset:
+    train_x.append(l)
+    train_y.append(m)
+train_x=np.array(train_x).reshape(-1,isize,isize,1)
+train_x=train_x/255.0
+train_y = np.array(train_y)
+print(train_x)
+print(train_y)
+from tensorflow.keras.preprocessing.image import ImageDataGenerator
+gen = ImageDataGenerator(horizontal_flip = True,
+                         vertical_flip = True,
+                         width_shift_range = 0.1,
+                         height_shift_range = 0.1,
+                         zoom_range = 0.1,
+                         rotation_range = 10
+                        )
+import tensorflow as tf
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import Dense, Dropout, Activation, Flatten, Conv2D, MaxPooling2D
+
+from keras.callbacks import ModelCheckpoint
+import pickle
+#CNN Model
+
+def get_model():
+    model = tf.keras.models.Sequential()
+    model.add(tf.keras.layers.Conv2D(filters=32, kernel_size=3, padding="same", activation="relu", input_shape=[isize, isize, 1]))
+    model.add(tf.keras.layers.MaxPool2D(pool_size=2, strides=2, padding='valid'))
+    model.add(tf.keras.layers.Conv2D(filters=16, kernel_size=3, padding="same", activation="relu"))
+    model.add(tf.keras.layers.MaxPool2D(pool_size=2, strides=2, padding='valid'))
+    model.add(tf.keras.layers.Conv2D(filters=16, kernel_size=3, padding="same", activation="relu"))
+    model.add(tf.keras.layers.MaxPool2D(pool_size=2, strides=2, padding='valid'))
+
+
+    model.add(tf.keras.layers.Flatten())
+
+
+    model.add(tf.keras.layers.Dense(units=256, activation='relu'))
+    model.add(tf.keras.layers.Dropout(rate=0.5))
+    model.add(tf.keras.layers.Dense(units=16, activation='relu'))
+    model.add(tf.keras.layers.Dropout(rate=0.5))
+    model.add(tf.keras.layers.Dense(units=16, activation='relu'))
+    model.add(tf.keras.layers.Dropout(rate=0.5))
+    model.add(tf.keras.layers.Dense(units=8, activation='relu'))
+    model.add(tf.keras.layers.Dense(units=1, activation='sigmoid'))
+
+
+    model.compile(loss="binary_crossentropy", optimizer="adam", metrics=['accuracy'])
+
+    return model
+model = get_model()
+model.summary()
+#7 Fold Validation
+
+from sklearn.model_selection import StratifiedKFold
+folds = list(StratifiedKFold(n_splits=7, shuffle=True, random_state=1).split(train_x, train_y))
+#get callbacks
+
+def get_callbacks(name_weights, patience_lr):
+    mcp_save = ModelCheckpoint(name_weights, save_best_only=True, monitor='val_loss', mode='min')
+    reduce_lr_loss = ReduceLROnPlateau(monitor='loss', factor=0.1, patience=patience_lr, verbose=1, epsilon=1e-4, mode='min')
+    return [mcp_save, reduce_lr_loss]
+#plot accuracy and loss graph
+
+import matplotlib.pyplot as plt
+
+def graph(hist):
+    plt.figure(1)  
+
+     # summarize history for accuracy  
+
+    plt.subplot(311)  
+    plt.plot(hist.history['accuracy'])  
+    plt.plot(hist.history['val_accuracy'])  
+    plt.title('model accuracy')  
+    plt.ylabel('accuracy')  
+    plt.xlabel('epoch')  
+    plt.legend(['train', 'test'], loc='upper left')  
+
+     # summarize history for loss  
+
+    plt.subplot(313)  
+    plt.plot(hist.history['loss'])  
+    plt.plot(hist.history['val_loss'])  
+    plt.title('model loss')  
+    plt.ylabel('loss')  
+    plt.xlabel('epoch')  
+    plt.legend(['train', 'test'], loc='upper left')  
+    plt.show()
+#generate the model
+
+from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint, ReduceLROnPlateau
+from tensorflow.keras.utils import to_categorical
+
+
+batch_size=15
+
+for j, (train_idx, val_idx) in enumerate(folds):
+    
+   
+    X_train_cv = train_x[train_idx]
+    y_train_cv = train_y[train_idx]
+    X_valid_cv = train_x[val_idx]
+    y_valid_cv = train_y[val_idx]
+    ##name_weights = f"saved-models/final_model_fold_{j}_weights"
+    name_weights = "saved-models/final_model_fold_" + str(j) + "_weights.keras"
+    callbacks = get_callbacks(name_weights = name_weights, patience_lr=10)
+    generator = gen.flow(X_train_cv, y_train_cv, batch_size = batch_size)
+    model = get_model()
+    print('\nFold ',j)
+    hist=model.fit(
+            generator,
+            epochs=20,
+            steps_per_epoch=len(X_train_cv)//batch_size,
+            shuffle=True,
+            validation_data = (X_valid_cv, y_valid_cv),
+            callbacks=callbacks,
+            verbose=1
+    )
+    
+ 
+    print(model.evaluate(X_valid_cv, y_valid_cv))    
+    
+
+     # summarize history for accuracy  
+
+    graph(hist)
+from keras.models import model_from_json
+#Choose the highest accuracy fold
+from tensorflow.keras.models import load_model
+model =load_model('saved-models/final_model_fold_0_weights.keras')
+print("Loaded model from disk")
+print(model)
+from keras.preprocessing import image
+from PIL import Image
+#to predict an unseen CT Scan image
+
+def predict_img(img_path):
+    test_image=image.load_img(img_path,target_size=(isize,isize,1),color_mode="grayscale")
+    test_image=image.img_to_array(test_image)
+    test_image=np.expand_dims(test_image,axis=0)
+    result=model.predict(test_image)
+    if result[0][0]>=0.3:
+        prediction ='COVID'
+    else:
+        prediction='Non-COVID'
+    print(prediction)
+    print(result[0][0])
+predict_img(img_path='Images-processed/CT_COVID/2020.02.10.20021584-p6-52%0.png')
+
+
+
